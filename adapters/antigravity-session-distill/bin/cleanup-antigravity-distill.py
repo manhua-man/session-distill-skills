@@ -15,6 +15,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+_BIN_DIR = Path(__file__).resolve().parent
+if str(_BIN_DIR) not in sys.path:
+    sys.path.insert(0, str(_BIN_DIR))
+
+from brain_artifacts import find_unarchived_artifacts
+
 
 def resolve_distill_dir() -> Path:
     if os.environ.get("AGY_DISTILL_DIR"):
@@ -278,6 +284,7 @@ def cleanup_distill_workspace(
     keep_session_ids: list[str] | None = None,
     dry_run: bool = False,
     purge_distilled_raw: bool = False,
+    force: bool = False,
 ) -> int:
     distill_dir = distill_dir or resolve_distill_dir()
     if not distill_dir.exists():
@@ -356,7 +363,12 @@ def cleanup_distill_workspace(
             for home in homes:
                 brain_folder = home / "brain" / sid
                 if brain_folder.exists() and brain_folder.is_dir():
-                    if dry_run:
+                    unarchived = [] if force else find_unarchived_artifacts(brain_folder)
+                    if unarchived:
+                        names = ", ".join(a["rel_path"] for a in unarchived[:5])
+                        prefix = "[dry-run] Would SKIP" if dry_run else "SKIPPING"
+                        print(f"  {prefix} brain purge ({len(unarchived)} unarchived artifact(s): {names}): {brain_folder}")
+                    elif dry_run:
                         print(f"  [dry-run] Would purge brain: {brain_folder}")
                     else:
                         shutil.rmtree(brain_folder, ignore_errors=True)
@@ -453,6 +465,7 @@ def main() -> int:
     parser.add_argument("--keep", nargs="*", default=[], help="Session IDs to preserve")
     parser.add_argument("--dry-run", action="store_true", help="Print actions without deleting")
     parser.add_argument("--purge-distilled-raw", action="store_true", help="Purge raw brain folders of distilled sessions")
+    parser.add_argument("--force", action="store_true", help="Purge brain folders even if unarchived artifacts exist")
     args = parser.parse_args()
 
     return cleanup_distill_workspace(
@@ -460,6 +473,7 @@ def main() -> int:
         keep_session_ids=args.keep,
         dry_run=args.dry_run,
         purge_distilled_raw=args.purge_distilled_raw,
+        force=args.force,
     )
 
 

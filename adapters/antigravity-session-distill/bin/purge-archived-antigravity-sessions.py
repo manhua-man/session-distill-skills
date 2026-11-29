@@ -12,7 +12,14 @@ import os
 import pathlib
 import shutil
 import sqlite3
+import sys
 from datetime import datetime, timezone
+
+_BIN_DIR = pathlib.Path(__file__).resolve().parent
+if str(_BIN_DIR) not in sys.path:
+    sys.path.insert(0, str(_BIN_DIR))
+
+from brain_artifacts import find_unarchived_artifacts
 
 CURRENT_SESSION_ID = os.environ.get("ANTIGRAVITY_CURRENT_CONVERSATION_ID", "18c30078-7555-4972-9f79-f21baf6da50f")
 
@@ -127,7 +134,12 @@ def backup_storage(ag_dir: pathlib.Path | None = None) -> None:
         print(f"Backup SQLite: {bak.name}")
 
 
-def purge_antigravity(keep_cids: set[str], ag_dir: pathlib.Path | None = None, sync_db: bool = True) -> dict[str, int]:
+def purge_antigravity(
+    keep_cids: set[str],
+    ag_dir: pathlib.Path | None = None,
+    sync_db: bool = True,
+    force: bool = False,
+) -> dict[str, int]:
     base_dir = ag_dir or AG_DIR
     pb_file = base_dir / "agyhub_summaries_proto.pb"
     conv_dir = base_dir / "conversations"
@@ -138,6 +150,7 @@ def purge_antigravity(keep_cids: set[str], ag_dir: pathlib.Path | None = None, s
         "pb_entries_removed": 0,
         "db_files_deleted": 0,
         "brain_folders_deleted": 0,
+        "brain_folders_skipped_artifacts": 0,
         "db_rows_deleted": 0,
     }
 
@@ -176,6 +189,12 @@ def purge_antigravity(keep_cids: set[str], ag_dir: pathlib.Path | None = None, s
                 continue
             cid = brain_folder.name
             if cid not in keep_cids:
+                unarchived = [] if force else find_unarchived_artifacts(brain_folder)
+                if unarchived:
+                    names = ", ".join(a["rel_path"] for a in unarchived[:5])
+                    print(f"  SKIPPING {brain_folder.name}: {len(unarchived)} unarchived artifact(s) ({names}). Use --force to override.")
+                    stats["brain_folders_skipped_artifacts"] += 1
+                    continue
                 try:
                     shutil.rmtree(brain_folder)
                     stats["brain_folders_deleted"] += 1
@@ -214,6 +233,7 @@ def main() -> int:
     parser.add_argument("--purge-active", action="store_true", help="Also purge active sessions (archived == 0). Default is False.")
     parser.add_argument("--no-db-sync", action="store_true", help="Do not prune rows from conversation_summaries.db")
     parser.add_argument("--dry-run", action="store_true", help="Preview deletions without applying changes")
+    parser.add_argument("--force", action="store_true", help="Purge brain folders even if unarchived artifacts exist")
     args = parser.parse_args()
 
     keep_set = set(args.keep)
@@ -232,7 +252,7 @@ def main() -> int:
         return 0
 
     backup_storage()
-    stats = purge_antigravity(keep_set, sync_db=not args.no_db_sync)
+    stats = purge_antigravity(keep_set, sync_db=not args.no_db_sync, force=args.force)
     print(f"Purge complete: {stats}")
     print("Done. Antigravity Conversation History has been safely purged.")
     return 0

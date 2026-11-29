@@ -108,6 +108,64 @@ class TestAntigravityCleanup(unittest.TestCase):
         self.assertEqual(ret, 0)
         self.assertTrue((packets_dir / "s-1.md").exists())
 
+    def test_purge_distilled_raw_protects_unarchived_brain_artifacts(self):
+        ag_home = self.test_root / "agy-home"
+        distill_dir = ag_home / "session-distill"
+        distill_dir.mkdir(parents=True)
+        (distill_dir / "manifest.json").write_text(
+            json.dumps({"sessions": {"s-art": {"status": "distilled"}}}),
+            encoding="utf-8",
+        )
+        brain_dir = ag_home / "brain" / "s-art"
+        brain_dir.mkdir(parents=True)
+        (brain_dir / "showcase.md").write_text("# Showcase\n", encoding="utf-8")
+
+        with patch.object(cleanup_mod, "resolve_candidate_homes", return_value=[ag_home]), \
+             patch.object(cleanup_mod, "discover_running_language_server", return_value=None), \
+             patch.object(cleanup_mod, "clean_app_storage", return_value=0):
+            cleanup_mod.cleanup_distill_workspace(
+                "all",
+                distill_dir=distill_dir,
+                dry_run=False,
+                purge_distilled_raw=True,
+                force=False,
+            )
+            self.assertTrue(brain_dir.exists())
+
+            cleanup_mod.cleanup_distill_workspace(
+                "all",
+                distill_dir=distill_dir,
+                dry_run=False,
+                purge_distilled_raw=True,
+                force=True,
+            )
+            self.assertFalse(brain_dir.exists())
+
+    def test_purge_archived_sessions_protects_unarchived_brain_artifacts(self):
+        purge_script = REPO_ROOT / "adapters" / "antigravity-session-distill" / "bin" / "purge-archived-antigravity-sessions.py"
+        p_spec = importlib.util.spec_from_file_location("antigravity_purge", str(purge_script))
+        purge_mod = importlib.util.module_from_spec(p_spec)
+        p_spec.loader.exec_module(purge_mod)
+
+        ag_home = self.test_root / "agy-purge"
+        protected_dir = ag_home / "brain" / "archived-with-art"
+        protected_dir.mkdir(parents=True)
+        (protected_dir / "render.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+        plain_dir = ag_home / "brain" / "archived-plain"
+        plain_dir.mkdir(parents=True)
+        (plain_dir / "task.md").write_text("- [x] done\n", encoding="utf-8")
+
+        stats = purge_mod.purge_antigravity(keep_cids=set(), ag_dir=ag_home, sync_db=False, force=False)
+        self.assertTrue(protected_dir.exists())
+        self.assertFalse(plain_dir.exists())
+        self.assertEqual(stats["brain_folders_skipped_artifacts"], 1)
+        self.assertEqual(stats["brain_folders_deleted"], 1)
+
+        stats_forced = purge_mod.purge_antigravity(keep_cids=set(), ag_dir=ag_home, sync_db=False, force=True)
+        self.assertFalse(protected_dir.exists())
+        self.assertEqual(stats_forced["brain_folders_deleted"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

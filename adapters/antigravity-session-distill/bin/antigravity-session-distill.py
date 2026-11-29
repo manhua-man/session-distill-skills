@@ -26,6 +26,7 @@ from distill_core.adapter_common import (
 )
 from distill_core.queue import BUNDLEABLE_STATUSES
 from deep_distill_lib import resolve_repo_kb_path
+from brain_artifacts import format_artifact_section, scan_brain_artifacts
 
 TEXT_LIMIT = int(os.environ.get("AGY_DISTILL_TEXT_LIMIT", "32000"))
 ALLOWED_STATUSES = {"new", "bundled", "distilled", "skipped", "pending_redistill"}
@@ -324,6 +325,14 @@ def read_history(project_filter: str = "") -> dict[str, dict[str, Any]]:
     return grouped
 
 
+def find_brain_dir(conversation_id: str) -> Path | None:
+    for home in resolve_agy_candidate_homes():
+        candidate = home / "brain" / conversation_id
+        if candidate.exists() and candidate.is_dir():
+            return candidate
+    return None
+
+
 def find_transcript(conversation_id: str) -> Path | None:
     for home in resolve_agy_candidate_homes():
         brain = home / "brain"
@@ -467,6 +476,11 @@ def generate_packet(session: dict[str, Any], out_path: Path) -> dict[str, Any]:
                     lines.extend(["- **Key Steps**:", "```text", "\n\n".join(sub_lines[-3:]), "```"])
             lines.append("")
 
+    brain_dir = find_brain_dir(session["session_id"])
+    if brain_dir:
+        artifacts = scan_brain_artifacts(brain_dir, project_path=session.get("project_path", ""))
+        lines.extend(format_artifact_section(artifacts))
+
     out_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
     return {"coverage": "partial" if warnings else "high"}
 
@@ -545,6 +559,13 @@ def cmd_bundle(next_count: int = 1, force: bool = False, session_ids: list[str] 
                 "transcript_missing": int(transcript_path is None),
             },
         )
+        brain_dir = find_brain_dir(sid)
+        if brain_dir and path.exists():
+            artifacts = scan_brain_artifacts(brain_dir, project_path=session.get("project_path", ""))
+            artifact_lines = format_artifact_section(artifacts)
+            if artifact_lines:
+                existing = path.read_text(encoding="utf-8")
+                path.write_text(existing.rstrip() + "\n" + "\n".join(artifact_lines).rstrip() + "\n", encoding="utf-8")
     manifest["updated_at"] = now_iso()
     save_manifest(manifest)
     return 0

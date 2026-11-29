@@ -106,6 +106,49 @@ class AntigravitySessionDistillTests(unittest.TestCase):
         cleanup_mod.cleanup_distill_workspace("packets", distill_dir=self.module.DISTILL_DIR, dry_run=False)
         self.assertFalse(packet_file.exists())
 
+    def test_packet_inventories_brain_artifacts_and_detects_in_repo(self):
+        project_root = self.home / "repo-demo"
+        (project_root / "docs").mkdir(parents=True)
+        (project_root / "docs" / "archived-plan.md").write_text("# Archived\n", encoding="utf-8")
+
+        record = {
+            "conversationId": "conv-art-1",
+            "workspace": str(project_root),
+            "display": "整理工件测试",
+            "timestamp": 1_700_000_000_000,
+        }
+        self.module.HISTORY_FILE.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+
+        brain_dir = self.module.BRAIN_DIR / "conv-art-1"
+        (brain_dir / ".system_generated" / "logs").mkdir(parents=True)
+        (brain_dir / ".system_generated" / "logs" / "transcript.jsonl").write_text(
+            json.dumps({"type": "USER_INPUT", "content": "test"}) + "\n",
+            encoding="utf-8",
+        )
+        (brain_dir / "blueprint.md").write_text("# Blueprint\n" + "x" * 100, encoding="utf-8")
+        (brain_dir / "blueprint.md.metadata.json").write_text(
+            json.dumps({"summary": "Core commercialization blueprint", "userFacing": True}),
+            encoding="utf-8",
+        )
+        (brain_dir / "blueprint.md.resolved.0").write_text("backup", encoding="utf-8")
+        (brain_dir / "archived-plan.md").write_text("# Archived\n", encoding="utf-8")
+        (brain_dir / "preview.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+        self.module.cmd_index(project_filter="repo-demo")
+        self.module.cmd_bundle(next_count=1, force=False)
+        packet = (self.module.PACKETS_DIR / "conv-art-1.md").read_text(encoding="utf-8")
+
+        self.assertIn("## Session Artifacts (3)", packet)
+        self.assertIn("`blueprint.md` (doc,", packet)
+        self.assertIn("`brain-only`", packet)
+        self.assertIn("Core commercialization blueprint", packet)
+        self.assertIn("`archived-plan.md` (doc,", packet)
+        self.assertIn("`in-repo: `docs/archived-plan.md``", packet)
+        self.assertIn("`preview.png` (media,", packet)
+        self.assertIn("Unarchived Warning", packet)
+        self.assertNotIn("blueprint.md.resolved.0", packet)
+        self.assertNotIn("transcript.jsonl", packet)
+
 
 if __name__ == "__main__":
     unittest.main()
