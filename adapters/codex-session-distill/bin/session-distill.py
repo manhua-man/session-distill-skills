@@ -1042,12 +1042,37 @@ def cmd_mark(session_id: str, status: str, force: bool = False) -> int:
     return 0
 
 
-def cmd_prune_raw(session_id: str, *, confirm: bool = False, reason: str = "") -> int:
+def _is_codex_session_archived(session_id: str, session: dict[str, Any]) -> tuple[bool, str]:
+    """Verify via state_5.sqlite (or path fallback) whether a Codex session is archived."""
+    state_db = CODEX_HOME / "state_5.sqlite"
+    if state_db.exists():
+        try:
+            import sqlite3
+            conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
+            row = conn.execute("SELECT archived FROM threads WHERE id = ?", (session_id,)).fetchone()
+            conn.close()
+            if row is not None:
+                if int(row[0] or 0) == 1:
+                    return True, "archived in state_5.sqlite (archived == 1)"
+                return False, "active in state_5.sqlite (archived == 0)"
+        except Exception:
+            pass
+    fp = str(session.get("file_path") or "").replace("\\", "/").lower()
+    if session.get("source_kind") == "archived" or "/archived_sessions/" in fp:
+        return True, "archived_sessions path"
+    return False, "active sessions/ path or unarchived"
+
+
+def cmd_prune_raw(session_id: str, *, confirm: bool = False, reason: str = "", force: bool = False) -> int:
     ensure_dirs()
     manifest = load_manifest()
     session = next((item for item in manifest.get("sessions", []) if item.get("session_id") == session_id), None)
     if not session:
         print(f"Session not found: {session_id}")
+        return 1
+    is_archived, arch_reason = _is_codex_session_archived(session_id, session)
+    if not is_archived and not force:
+        print(f"REFUSING prune-raw for active/non-archived session {session_id} ({arch_reason}). Pass --force to override.")
         return 1
     if not confirm:
         print("Dry run: would delete raw source for session (pass --confirm to execute)")
@@ -1149,9 +1174,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_prune(statuses=statuses, source_missing_only=not args.all_pruned)
     if command == "prune-raw":
         if not args.args:
-            print("Usage: session-distill prune-raw SESSION-ID [--confirm] [--reason TEXT]")
+            print("Usage: session-distill prune-raw SESSION-ID [--confirm] [--force] [--reason TEXT]")
             return 1
-        return cmd_prune_raw(args.args[0], confirm=args.confirm, reason=args.reason)
+        return cmd_prune_raw(args.args[0], confirm=args.confirm, reason=args.reason, force=args.force)
     if command == "review-kb":
         return cmd_review_kb(limit=args.next, query=args.query)
     if command == "prune-kb":

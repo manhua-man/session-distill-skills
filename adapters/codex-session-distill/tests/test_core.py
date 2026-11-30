@@ -386,6 +386,66 @@ class CodexSessionDistillTests(unittest.TestCase):
         output = buffer.getvalue()
         self.assertIn("Knowledge Review Reminder", output)
 
+    def test_prune_raw_blocks_active_session_in_state_5(self):
+        import sqlite3
+
+        sid_active = "019e0000-0000-7000-8000-000000000091"
+        sid_archived = "019e0000-0000-7000-8000-000000000092"
+        p_active = self.write_session(session_id=sid_active)
+        p_archived = self.write_session(session_id=sid_archived)
+        self.module.cmd_index()
+
+        state_db = self.module.CODEX_HOME / "state_5.sqlite"
+        conn = sqlite3.connect(str(state_db))
+        conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER, rollout_path TEXT)")
+        conn.execute("INSERT INTO threads VALUES (?, 0, ?)", (sid_active, str(p_active)))
+        conn.execute("INSERT INTO threads VALUES (?, 1, ?)", (sid_archived, str(p_archived)))
+        conn.commit()
+        conn.close()
+
+        self.assertEqual(self.module.cmd_prune_raw(sid_active, confirm=True, force=False), 1)
+        self.assertTrue(p_active.exists())
+        self.assertEqual(self.module.cmd_prune_raw(sid_archived, confirm=True, force=False), 0)
+        self.assertFalse(p_archived.exists())
+
+    def test_purge_codex_history_preserves_active_threads(self):
+        import importlib.util
+        import sqlite3
+
+        purge_path = SCRIPT_PATH.parent / "purge-codex-history.py"
+        spec = importlib.util.spec_from_file_location("purge_codex_history", purge_path)
+        purge_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(purge_mod)
+
+        codex_home = self.module.CODEX_HOME
+        s5 = sqlite3.connect(str(codex_home / "state_5.sqlite"))
+        s5.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER, rollout_path TEXT)")
+        s5.execute("INSERT INTO threads VALUES ('t-active', 0, '')")
+        s5.execute("INSERT INTO threads VALUES ('t-arch-missing', 1, 'Z:/nonexistent/file.jsonl')")
+        s5.commit()
+        s5.close()
+
+        th = sqlite3.connect(str(codex_home / "thread_history_1.sqlite"))
+        th.execute("CREATE TABLE thread_items (thread_id TEXT, item_id TEXT)")
+        th.execute("CREATE TABLE thread_turns (thread_id TEXT, turn_id TEXT)")
+        th.execute("CREATE TABLE thread_history_projection_state (thread_id TEXT PRIMARY KEY)")
+        th.execute("CREATE TABLE thread_realtime_items (thread_id TEXT, item_id TEXT)")
+        for tid in ("t-active", "t-arch-missing", "t-orphan"):
+            th.execute("INSERT INTO thread_items VALUES (?, 'i1')", (tid,))
+            th.execute("INSERT INTO thread_turns VALUES (?, 'turn1')", (tid,))
+        th.commit()
+        th.close()
+
+        stats = purge_mod.purge_codex_history(codex_home, execute=True, vacuum=False)
+        self.assertEqual(stats["orphan_threads"], 1)
+        self.assertEqual(stats["archived_threads"], 1)
+        self.assertEqual(stats["active_protected"], 1)
+
+        th = sqlite3.connect(str(codex_home / "thread_history_1.sqlite"))
+        rem = {r[0] for r in th.execute("SELECT thread_id FROM thread_items").fetchall()}
+        th.close()
+        self.assertEqual(rem, {"t-active"})
+
 
 if __name__ == "__main__":
     unittest.main()
